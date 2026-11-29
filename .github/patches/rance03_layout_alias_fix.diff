@@ -1,11 +1,9 @@
 diff --git a/src/parts/activity.c b/src/parts/activity.c
-index 0000000..0000001 100644
 --- a/src/parts/activity.c
 +++ b/src/parts/activity.c
-@@ -2839,6 +2839,6 @@ bool PE_ReadActivityFile(struct string *name, struct string *file, bool edit)
- 	if (!ex) return false;
- 	bool prev_sjis_under_gbk = current_pact_sjis_under_gbk;
- 	current_pact_sjis_under_gbk = false;
+@@ -2842,6 +2842,6 @@ bool PE_ReadActivityFile(struct string *name, struct string *file, bool edit)
+ 		current_pact_sjis_under_gbk = !has_gbk_act && has_sjis_act;
+ 	}
 -	struct ex_value *layout = block(ex, "アクティビティ");
 +	struct ex_value *layout = block2(ex, "アクティビティ", "活动");
  	if (!layout || layout->type != EX_TREE || layout->tree->is_leaf || !PE_CreateActivity(name)) {
