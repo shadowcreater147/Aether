@@ -589,6 +589,9 @@ jobs:
           git submodule update --init --depth 1 packages/ruffle
           git submodule update --init --recursive --depth 1 packages/AetherSystem4 packages/AetherSystem35 packages/AetherSystem3
 
+      - name: Apply Rance03 layout compatibility patch
+        run: git -C packages/AetherSystem4 apply ../../.github/patches/rance03_layout_alias_fix.diff
+
       - name: Set application release version
         if: env.AETHERKIRI_RELEASE_VERSION != ''
         run: |
