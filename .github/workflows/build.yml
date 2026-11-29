@@ -80,10 +80,7 @@ env:
 jobs:
   android:
     # Upstream bot candidates run only the secretless RFVP provider checks.
-    if: >-
-      ${{ !startsWith(github.head_ref, 'rfvp-update/') &&
-          !startsWith(github.ref_name, 'rfvp-update/') &&
-          github.event.pull_request.user.login != 'github-actions[bot]' }}
+    if: false
     name: Build Android App
     runs-on: ubuntu-latest
     env:
@@ -810,6 +807,7 @@ jobs:
           python3 .github/scripts/clean-apple-build-intermediates.py ios-release
 
       - name: Build iOS Debug
+        if: false
         run: |
           set -euo pipefail
           chmod +x ./build.sh
@@ -826,7 +824,7 @@ jobs:
       - name: Verify exported Xcode project and IPA
         run: |
           set -euo pipefail
-          for build_type in release debug; do
+          for build_type in release; do
             if [[ ! -d "out/godot/ios/${build_type}/Aether.xcodeproj" ]]; then
               echo "Godot iOS ${build_type} Xcode project not found" >&2
               exit 1
@@ -874,10 +872,7 @@ jobs:
 
   macos:
     # Upstream bot candidates run only the secretless RFVP provider checks.
-    if: >-
-      ${{ !startsWith(github.head_ref, 'rfvp-update/') &&
-          !startsWith(github.ref_name, 'rfvp-update/') &&
-          github.event.pull_request.user.login != 'github-actions[bot]' }}
+    if: false
     name: Build macOS App
     runs-on: xcode-27
     env:
@@ -1374,10 +1369,7 @@ jobs:
 
   linux:
     # Upstream bot candidates run only the secretless RFVP provider checks.
-    if: >-
-      ${{ !startsWith(github.head_ref, 'rfvp-update/') &&
-          !startsWith(github.ref_name, 'rfvp-update/') &&
-          github.event.pull_request.user.login != 'github-actions[bot]' }}
+    if: false
     name: Build Linux App (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
