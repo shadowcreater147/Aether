@@ -1,0 +1,17 @@
+diff --git a/src/audio_mixer.c b/src/audio_mixer.c
+index 417e06d..61e0cb6 100644
+--- a/src/audio_mixer.c
++++ b/src/audio_mixer.c
+@@ -1080,7 +1080,11 @@ void mixer_init(void)
+ {
+ #ifdef XSYSTEM4_EMBEDDED
+ 	if (!embedded_audio_initialized) {
+-		if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) return;
++		SDL_SetMainReady();
++		if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
++			WARNING("SDL_InitSubSystem failed: %s", SDL_GetError());
++			return;
++		}
+ 		embedded_audio_initialized = true;
+ 	}
+ #endif
