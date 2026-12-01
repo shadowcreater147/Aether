@@ -166,8 +166,8 @@ final class GameImportHost: NSObject, @unchecked Sendable {
     private func consumeInboxZIPs(background: GameImportBackgroundTask) {
         let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
         let fm = FileManager.default
-        guard fm.fileExists(atPath: inbox.path) else { return }
         do {
+            try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
             let entries = try fm.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil)
                 .sorted { $0.lastPathComponent < $1.lastPathComponent }
             for url in entries {
