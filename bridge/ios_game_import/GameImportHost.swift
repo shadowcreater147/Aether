@@ -56,7 +56,20 @@ final class GameImportHost: NSObject, @unchecked Sendable {
         return ext == "zip" || ext == "ipa"
     }
 
+    private static func waitForStableSource(_ source: URL) throws {
+        var previous = Int64(-1)
+        NSLog("AETHER_IMPORT_ZIP waiting for source to stabilize: %@", source.lastPathComponent)
+        for _ in 0..<120 {
+            let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize?.int64Value ?? -1
+            if size > 0 && size == previous { return }
+            previous = size
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        throw GameImportStore.failure("AETHER_IMPORT_ZIP: the source is still being copied")
+    }
+
     private static func extractZIP(_ source: URL, _ destination: URL) throws {
+        try waitForStableSource(source)
         var error = [CChar](repeating: 0, count: 1024)
         let result = source.path.withCString { sourcePath in
             destination.path.withCString { destinationPath in
