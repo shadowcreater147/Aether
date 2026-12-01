@@ -5294,6 +5294,9 @@ func _apply_engine_options() -> void:
     var effective_trace_log := trace_log or effective_diagnostic_profile == "full" or _runtime_flag("AETHERKIRI_TRACE_LOG", false)
     var effective_input_trace := input_trace_enabled or effective_diagnostic_profile in ["input", "full"]
     var runtime_limit := target_fps if frame_limit_enabled else 0
+    if active_runtime_kind == RUNTIME_XSYSTEM4 and OS.get_name() == "iOS" and not frame_limit_enabled:
+        runtime_limit = 60
+        print("XSYSTEM4_PACING: iOS default fps_limit=60; explicit frame limits take precedence")
     player.set_engine_option("fps_limit", str(runtime_limit))
     if active_runtime_kind == "advhd" and not game_frame_pacing.saved.is_empty():
         Engine.max_fps = game_frame_pacing.frame_limit(active_runtime_kind,
