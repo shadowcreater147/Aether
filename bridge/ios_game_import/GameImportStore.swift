@@ -40,14 +40,21 @@ enum GameImportStore {
         return path == root || path.hasPrefix(root + "/")
     }
 
+    static func isGameArchive(_ source: URL) -> Bool {
+        let ext = source.pathExtension.lowercased()
+        return ext == "zip" || ext == "ipa"
+    }
+
     static func sourceName(_ source: URL, suggestedName: String?) throws -> String {
-        guard source.isFileURL else { throw failure("Only local game folders and XP3 archives can be imported.") }
+        guard source.isFileURL else { throw failure("Only local game folders, XP3 archives, and ZIP/IPA game archives can be imported.") }
         let values = try source.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        let ext = source.pathExtension.lowercased()
         guard values.isSymbolicLink != true,
-              values.isDirectory == true || source.pathExtension.lowercased() == "xp3" else {
-            throw failure(NSLocalizedString("import.unsupported", value: "Select a complete game folder or an XP3 archive.", comment: ""))
+              values.isDirectory == true || ext == "xp3" || isGameArchive(source) else {
+            throw failure(NSLocalizedString("import.unsupported", value: "Select a complete game folder, an XP3 archive, or a System4 ZIP/IPA game archive.", comment: ""))
         }
-        let name = suggestedName.flatMap { validName($0) ? $0 : nil } ?? source.lastPathComponent
+        let sourceName = isGameArchive(source) ? source.deletingPathExtension().lastPathComponent : source.lastPathComponent
+        let name = suggestedName.flatMap { validName($0) ? $0 : nil } ?? sourceName
         guard validName(name) else { throw failure("The game folder name is invalid.") }
         return name
     }
@@ -125,32 +132,73 @@ enum GameImportStore {
     static let workPrefix = "Importing-"
     static let workMarker = "aether-import-in-progress.json"
 
+    static func hasSystem4Markers(_ root: URL) throws -> Bool {
+        var hasINI = false
+        var hasAIN = false
+        for entry in try fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isRegularFileKey]) {
+            guard (try entry.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else { continue }
+            let name = entry.lastPathComponent.lowercased()
+            hasINI = hasINI || name == "alicestart.ini" || name == "system40.ini"
+            hasAIN = hasAIN || entry.pathExtension.lowercased() == "ain"
+        }
+        return hasINI && hasAIN
+    }
+
+    static func zipGameRoot(_ payload: URL) throws -> URL {
+        if try hasSystem4Markers(payload) { return payload }
+        let entries = try fileManager.contentsOfDirectory(at: payload, includingPropertiesForKeys: [.isHiddenKey]).filter {
+            let name = $0.lastPathComponent
+            return name.lowercased() != "__macosx" && !name.hasPrefix(".") &&
+                (try? $0.resourceValues(forKeys: [.isHiddenKey]).isHidden) != true
+        }
+        guard entries.count == 1,
+              (try entries[0].resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])).isDirectory == true,
+              (try entries[0].resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink != true,
+              try hasSystem4Markers(entries[0]) else {
+            throw failure("The ZIP must contain one System4 game root with AliceStart.ini or System40.ini and at least one AIN file.")
+        }
+        return entries[0]
+    }
+
     static func importDirect(_ source: URL, suggestedName: String? = nil, into games: URL,
+                             extractZip: ((_ source: URL, _ destination: URL) throws -> Void)? = nil,
                              cancelled: () -> Bool = { false }, progress: Progress = { _ in }) throws -> URL {
         guard !isInside(games, source) else { throw failure("A folder cannot be imported into itself.") }
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let name = try sourceName(source, suggestedName: suggestedName)
+        var name = try sourceName(source, suggestedName: suggestedName)
+        let isArchive = isGameArchive(source)
         try fileManager.createDirectory(at: games, withIntermediateDirectories: true)
         let work = games.appendingPathComponent(workPrefix + UUID().uuidString, isDirectory: true)
         try fileManager.createDirectory(at: work, withIntermediateDirectories: false)
         do {
             try JSONEncoder().encode(Job(name: name)).write(to: work.appendingPathComponent(workMarker))
+            let payload = work.appendingPathComponent("payload")
             var copyError: Error?
             var coordinationError: NSError?
             NSFileCoordinator().coordinate(readingItemAt: source, options: .withoutChanges, error: &coordinationError) { readable in
-                do { try copyTree(readable, to: work.appendingPathComponent("payload"), cancelled: cancelled, progress: progress) }
-                catch { copyError = error }
+                do {
+                    if isArchive {
+                        guard let extractZip else { throw failure("ZIP extraction is unavailable on this device.") }
+                        try extractZip(readable, payload)
+                        let root = try zipGameRoot(payload)
+                        name = root == payload ? name : root.lastPathComponent
+                        guard validName(name) else { throw failure("The game folder name is invalid.") }
+                    } else {
+                        try copyTree(readable, to: payload, cancelled: cancelled, progress: progress)
+                    }
+                } catch { copyError = error }
             }
             if let error = copyError ?? coordinationError { throw error }
             guard !cancelled() else { throw CocoaError(.userCancelled) }
+            let published = isArchive ? try zipGameRoot(payload) : payload
             var number = 1
             while true {
                 let destination = games.appendingPathComponent(uniqueName(name, in: games, number: number))
                 if fileManager.fileExists(atPath: destination.path) { number += 1; continue }
                 do {
                     // Same parent filesystem: publish by rename, without copying.
-                    try fileManager.moveItem(at: work.appendingPathComponent("payload"), to: destination)
+                    try fileManager.moveItem(at: published, to: destination)
                     try fileManager.removeItem(at: work)
                     return destination
                 } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError {
@@ -212,14 +260,16 @@ enum GameImportStore {
 
     /// Also consumes jobs left by older versions. Never create hidden staging
     /// directories or retain completed payloads in the shared container.
-    static func promote(_ jobURL: URL, into games: URL, cancelled: () -> Bool = { false }, progress: Progress = { _ in }) throws -> URL {
+    static func promote(_ jobURL: URL, into games: URL,
+                        extractZip: ((_ source: URL, _ destination: URL) throws -> Void)? = nil,
+                        cancelled: () -> Bool = { false }, progress: Progress = { _ in }) throws -> URL {
         guard UUID(uuidString: jobURL.lastPathComponent) != nil else { throw failure("Invalid import job.") }
         let job = try JSONDecoder().decode(Job.self, from: Data(contentsOf: jobURL.appendingPathComponent(metadataName)))
         guard validName(job.name), job.destination.map(validName) ?? true else { throw failure("Invalid import name.") }
         if let bookmark = job.sourceBookmark {
             var stale = false
             let source = try URL(resolvingBookmarkData: bookmark, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &stale)
-            let destination = try importDirect(source, suggestedName: job.name, into: games, cancelled: cancelled, progress: progress)
+            let destination = try importDirect(source, suggestedName: job.name, into: games, extractZip: extractZip, cancelled: cancelled, progress: progress)
             try fileManager.removeItem(at: jobURL)
             return destination
         }
