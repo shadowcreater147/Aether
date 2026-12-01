@@ -1,6 +1,12 @@
 import Foundation
 import UIKit
 
+@_silgen_name("aether_game_zip_extract")
+private func aether_game_zip_extract(_ source: UnsafePointer<CChar>?,
+                                     _ destination: UnsafePointer<CChar>?,
+                                     _ error: UnsafeMutablePointer<CChar>?,
+                                     _ errorSize: Int) -> Int32
+
 @objc(AetherGameImportHost)
 final class GameImportHost: NSObject, @unchecked Sendable {
     @objc static let shared = GameImportHost()
@@ -39,15 +45,94 @@ final class GameImportHost: NSObject, @unchecked Sendable {
         return String(data: data, encoding: .utf8)
     }
 
+    private func claim(_ url: URL) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeURLs.insert(url.standardizedFileURL.path).inserted
+    }
+
+    private static func isGameArchive(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        return ext == "zip" || ext == "ipa"
+    }
+
+    private static func extractZIP(_ source: URL, _ destination: URL) throws {
+        var error = [CChar](repeating: 0, count: 1024)
+        let result = source.path.withCString { sourcePath in
+            destination.path.withCString { destinationPath in
+                error.withUnsafeMutableBufferPointer { buffer in
+                    aether_game_zip_extract(sourcePath, destinationPath, buffer.baseAddress, buffer.count)
+                }
+            }
+        }
+        guard result == 0 else {
+            let message = error.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+            throw GameImportStore.failure("AETHER_IMPORT_ZIP: \(message)")
+        }
+    }
+
+    private func moveToImported(_ source: URL) throws {
+        let fm = FileManager.default
+        let imported = documents.appendingPathComponent("Imported", isDirectory: true)
+        try fm.createDirectory(at: imported, withIntermediateDirectories: true)
+        let stem = source.deletingPathExtension().lastPathComponent
+        let ext = source.pathExtension
+        var number = 1
+        while true {
+            let name = number == 1 ? source.lastPathComponent : "\(stem) (\(number)).\(ext)"
+            let destination = imported.appendingPathComponent(name)
+            if fm.fileExists(atPath: destination.path) { number += 1; continue }
+            do {
+                try fm.moveItem(at: source, to: destination)
+                return
+            } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError {
+                number += 1
+            }
+        }
+    }
+
+    private func processClaimed(_ url: URL, background: GameImportBackgroundTask) {
+        let key = url.standardizedFileURL.path
+        defer {
+            lock.lock()
+            activeURLs.remove(key)
+            lock.unlock()
+        }
+        let isZIP = GameImportHost.isGameArchive(url)
+        if isZIP { NSLog("AETHER_IMPORT_ZIP begin: %@", url.lastPathComponent) }
+        do {
+            guard !GameImportStore.isInside(games, url) else {
+                throw GameImportStore.failure("The Games directory or its parent cannot be imported into itself.")
+            }
+            try cleanInterrupted()
+            let destination = try GameImportStore.importDirect(url, into: games, extractZip: GameImportHost.extractZIP, cancelled: { background.isCancelled }, progress: { bytes in
+                self.emit("progress", name: url.lastPathComponent, bytes: bytes)
+            })
+            let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
+            let fromInbox = GameImportStore.isInside(url, inbox) && url.standardizedFileURL != inbox.standardizedFileURL
+            if isZIP && fromInbox {
+                do { try moveToImported(url) }
+                catch {
+                    NSLog("AETHER_IMPORT_ZIP archive move failed: %@", error.localizedDescription)
+                    emit("error", name: url.lastPathComponent, error: "AETHER_IMPORT_ZIP archive move: \(error.localizedDescription)")
+                }
+            }
+            emit("complete", name: destination.lastPathComponent, path: destination.path)
+            if isZIP { NSLog("AETHER_IMPORT_ZIP complete: %@", destination.lastPathComponent) }
+            // Preserve the original Open In behavior for folders and XP3 files.
+            if !isZIP && fromInbox { try? FileManager.default.removeItem(at: url) }
+        } catch {
+            if isZIP { NSLog("AETHER_IMPORT_ZIP error: %@", error.localizedDescription) }
+            let message = isZIP ? "AETHER_IMPORT_ZIP: \(error.localizedDescription)" : error.localizedDescription
+            emit("error", name: url.lastPathComponent, error: message)
+        }
+    }
+
     @objc func acceptURL(_ url: URL) -> Bool {
         guard url.isFileURL else { return false }
-        let key = url.standardizedFileURL.path
-        lock.lock()
-        let inserted = activeURLs.insert(key).inserted
-        lock.unlock()
-        guard inserted else { return true }
+        guard claim(url) else { return true }
         // Retain the security scope before returning to the OS's open-URL
-        // callback; the copy itself runs off the rendering/UI thread.
+        // callback; extraction and copying run off the rendering/UI thread.
         let scoped = url.startAccessingSecurityScopedResource()
         emit("progress", name: url.lastPathComponent)
         worker.async {
@@ -55,28 +140,8 @@ final class GameImportHost: NSObject, @unchecked Sendable {
             defer {
                 background.finish()
                 if scoped { url.stopAccessingSecurityScopedResource() }
-                self.lock.lock()
-                self.activeURLs.remove(key)
-                self.lock.unlock()
             }
-            do {
-                guard !GameImportStore.isInside(self.games, url) else {
-                    throw GameImportStore.failure("The Games directory or its parent cannot be imported into itself.")
-                }
-                try self.cleanInterrupted()
-                let destination = try GameImportStore.importDirect(url, into: self.games, cancelled: { background.isCancelled }, progress: { bytes in
-                    self.emit("progress", name: url.lastPathComponent, bytes: bytes)
-                })
-                self.emit("complete", name: destination.lastPathComponent, path: destination.path)
-                // Open-in delivery may leave an OS-owned copy in Inbox. Remove
-                // only that copy after success, never the external source.
-                let inbox = self.documents.appendingPathComponent("Inbox", isDirectory: true)
-                if GameImportStore.isInside(url, inbox), url.standardizedFileURL != inbox.standardizedFileURL {
-                    try? FileManager.default.removeItem(at: url)
-                }
-            } catch {
-                self.emit("error", name: url.lastPathComponent, error: error.localizedDescription)
-            }
+            self.processClaimed(url, background: background)
         }
         return true
     }
@@ -96,6 +161,31 @@ final class GameImportHost: NSObject, @unchecked Sendable {
             if try fm.contentsOfDirectory(atPath: old.path).isEmpty { try fm.removeItem(at: old) }
         }
         cleaned = true
+    }
+
+    private func consumeInboxZIPs(background: GameImportBackgroundTask) {
+        let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: inbox.path) else { return }
+        do {
+            let entries = try fm.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil)
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            for url in entries {
+                if background.isCancelled { break }
+                do {
+                    let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey])
+                    guard values.isRegularFile == true, values.isSymbolicLink != true,
+                          values.isHidden != true, !url.lastPathComponent.hasPrefix("."),
+                          GameImportHost.isGameArchive(url) else { continue }
+                    guard claim(url) else { continue }
+                    processClaimed(url, background: background)
+                } catch {
+                    emit("error", name: url.lastPathComponent, error: "AETHER_IMPORT_ZIP: \(error.localizedDescription)")
+                }
+            }
+        } catch {
+            emit("error", error: "AETHER_IMPORT_ZIP inbox: \(error.localizedDescription)")
+        }
     }
 
     @objc func consumePending() {
@@ -121,7 +211,7 @@ final class GameImportHost: NSObject, @unchecked Sendable {
                         if background.isCancelled { break }
                         do {
                             self.emit("progress")
-                            let destination = try GameImportStore.promote(job, into: self.games, cancelled: { background.isCancelled }, progress: { bytes in self.emit("progress", bytes: bytes) })
+                            let destination = try GameImportStore.promote(job, into: self.games, extractZip: GameImportHost.extractZIP, cancelled: { background.isCancelled }, progress: { bytes in self.emit("progress", bytes: bytes) })
                             self.emit("complete", name: destination.lastPathComponent, path: destination.path)
                         } catch {
                             self.emit("error", error: error.localizedDescription)
@@ -131,6 +221,7 @@ final class GameImportHost: NSObject, @unchecked Sendable {
                     self.emit("error", error: error.localizedDescription)
                 }
             }
+            self.consumeInboxZIPs(background: background)
             do { try GameImportStore.revealLegacyWork(in: self.games) }
             catch { self.emit("error", error: error.localizedDescription) }
         }
