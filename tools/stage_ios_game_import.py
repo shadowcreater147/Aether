@@ -88,7 +88,8 @@ def stage(project):
                  if t.get("CFBundleTypeName") != "Aether Game"]
         types.append({"CFBundleTypeName": "Aether Game", "CFBundleTypeRole": "Editor",
                       "LSHandlerRank": "Alternate",
-                      "LSItemContentTypes": ["public.folder", "public.directory", "org.aether.xp3", "public.zip-archive"]})
+                      "LSItemContentTypes": ["public.folder", "public.directory", "org.aether.xp3",
+                                             "public.zip-archive", "com.apple.itunes.ipa"]})
         info["CFBundleDocumentTypes"] = types
         imported = [t for t in info.get("UTImportedTypeDeclarations", [])
                     if t.get("UTTypeIdentifier") != "org.aether.xp3"]
@@ -117,7 +118,8 @@ def stage(project):
     matching = ('ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.directory" OR '
                 'ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.file-url" OR '
                 'ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "org.aether.xp3" OR '
-                'ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.zip-archive"')
+                'ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.zip-archive" OR '
+                'ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.apple.itunes.ipa"')
     predicate = ('extensionItems.@count > 0 AND SUBQUERY(extensionItems, $item, '
                  '$item.attachments.@count > 0 AND $item.attachments.@count <= 20 AND '
                  f'SUBQUERY($item.attachments, $attachment, {matching}).@count == '
