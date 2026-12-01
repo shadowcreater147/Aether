@@ -1,5 +1,9 @@
 #pragma once
+#include <cstddef>
 #include <string>
+
+extern "C" int aether_game_zip_extract(const char *source_utf8, const char *destination_utf8,
+                                       char *error_utf8, size_t error_size);
 
 namespace aether::xsystem {
 // Runs on a worker thread. Results are JSON: {ok, error, detail, mods}.
