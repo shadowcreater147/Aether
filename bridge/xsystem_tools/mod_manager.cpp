@@ -5,12 +5,14 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 #ifdef __APPLE__
 #include <sys/clonefile.h>
@@ -275,6 +277,11 @@ void extract(const fs::path &source, const fs::path &destination) {
     }
     if (status != ARCHIVE_EOF) throw Failure("invalid_archive");
 }
+#ifdef AETHER_ZIP_TRACE
+#define ZIP_TRACE(...) std::fprintf(stderr, __VA_ARGS__)
+#else
+#define ZIP_TRACE(...)
+#endif
 void extract_game_zip(const fs::path &source, const fs::path &destination) {
     if (!source.is_absolute() || !destination.is_absolute() ||
         !fs::is_regular_file(source) || fs::is_symlink(fs::symlink_status(source)))
@@ -294,28 +301,44 @@ void extract_game_zip(const fs::path &source, const fs::path &destination) {
 #else
     const int opened = archive_read_open_filename(reader.value, source.c_str(), 128 * 1024);
 #endif
+    auto status_text = [&](const char *stage, int status) {
+        const char *detail = archive_error_string(reader.value);
+        return std::string(stage) + " status=" + std::to_string(status) +
+            (detail && *detail ? std::string(": ") + detail : "");
+    };
+    ZIP_TRACE("ZIP open status=%d error=%s\n", opened, archive_error_string(reader.value) ? archive_error_string(reader.value) : "");
     if (opened != ARCHIVE_OK)
-        throw Failure("invalid_archive", archive_error_string(reader.value) ? archive_error_string(reader.value) : "Unable to open ZIP archive.");
+        throw Failure("invalid_archive", status_text("open", opened));
     archive_entry *entry;
     uint64_t total = 0;
     size_t count = 0;
     int status;
+    int header_retries = 0;
     std::vector<char> buffer(1024 * 1024);
     std::set<std::string> entries;
     std::map<std::string, std::string> components;
-    while ((status = archive_read_next_header(reader.value, &entry)) == ARCHIVE_OK) {
+    while (true) {
+        status = archive_read_next_header(reader.value, &entry);
+        if (status == ARCHIVE_RETRY && header_retries < 8) {
+            header_retries++;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+        if (status != ARCHIVE_OK) break;
+        header_retries = 0;
+        auto type = archive_entry_filetype(entry);
         const char *name = archive_entry_pathname_utf8(entry);
         if (!name) name = archive_entry_pathname(entry);
-        if (!name) throw Failure("unsafe_path", "ZIP entry has no path.");
+        if (type == AE_IFDIR || !name || !*name) {
+            ZIP_TRACE("ZIP skip empty/directory entry type=%d\n", (int)type);
+            archive_read_data_skip(reader.value);
+            continue;
+        }
+        ZIP_TRACE("ZIP entry name='%s' type=%d\n", name, (int)type);
         if (archive_entry_symlink(entry) || archive_entry_hardlink(entry))
             throw Failure("unsafe_path", name);
-        auto type = archive_entry_filetype(entry);
-        if (type != AE_IFDIR && type != AE_IFREG) throw Failure("unsafe_path", name);
-        std::string raw = name;
-        if (type == AE_IFDIR) {
-            while (!raw.empty() && (raw.back() == '/' || raw.back() == '\\')) raw.pop_back();
-        }
-        auto relative = relative_path(raw);
+        if (type != AE_IFREG) throw Failure("unsafe_path", name);
+        auto relative = relative_path(name);
         auto normalized = relative_name(relative);
         if (!entries.insert(lower(normalized)).second) throw Failure("file_conflict", name);
         fs::path prefix;
@@ -326,25 +349,36 @@ void extract_game_zip(const fs::path &source, const fs::path &destination) {
             auto [existing, inserted] = components.emplace(folded, original);
             if (!inserted && existing->second != original) throw Failure("file_conflict", name);
         }
-        if (type == AE_IFDIR) continue;
         if (++count > max_files || archive_entry_size(entry) < 0 ||
             uint64_t(archive_entry_size(entry)) > max_bytes) throw Failure("too_large", name);
         auto output = checked(destination, relative);
         if (path_exists(output)) throw Failure("file_conflict", name);
         fs::create_directories(output.parent_path());
         std::ofstream stream(output, std::ios::binary);
+        int data_retries = 0;
         la_ssize_t size;
-        while ((size = archive_read_data(reader.value, buffer.data(), buffer.size())) > 0) {
+        while (true) {
+            size = archive_read_data(reader.value, buffer.data(), buffer.size());
+            if (size == ARCHIVE_RETRY && data_retries < 8) {
+                data_retries++;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+            if (size <= 0) break;
             total += size;
             if (total > max_bytes) throw Failure("too_large", name);
             stream.write(buffer.data(), size);
             if (!stream) throw Failure("write_failed", name);
         }
-        if (size < 0) throw Failure("invalid_archive", name);
+        if (size < 0) {
+            ZIP_TRACE("ZIP read_data status=%lld error=%s\n", (long long)size, archive_error_string(reader.value) ? archive_error_string(reader.value) : "");
+            throw Failure("invalid_archive", status_text("read_data", (int)size) + " entry=" + name);
+        }
         stream.close();
         if (!stream) throw Failure("write_failed", name);
     }
-    if (status != ARCHIVE_EOF) throw Failure("invalid_archive", "The ZIP archive is incomplete or corrupt.");
+    ZIP_TRACE("ZIP next_header status=%d error=%s\n", status, archive_error_string(reader.value) ? archive_error_string(reader.value) : "");
+    if (status != ARCHIVE_EOF) throw Failure("invalid_archive", status_text("next_header", status));
 }
 fs::path find_root(const fs::path &root, const fs::path &game) {
     auto files = collect(root);
