@@ -52,6 +52,45 @@ import Foundation
         let xp3 = source.appendingPathComponent("data.xp3")
         try check(GameImportStore.importDirect(xp3, into: games).lastPathComponent == "data.xp3")
         try check(GameImportStore.importDirect(xp3, into: games).lastPathComponent == "data (2).xp3")
+        func zipSource(_ name: String) throws -> URL {
+            let zip = root.appendingPathComponent(name + ".zip")
+            try Data("fixture".utf8).write(to: zip)
+            return zip
+        }
+        func writeMarkers(_ root: URL, ain: Bool = true) throws {
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data("System4".utf8).write(to: root.appendingPathComponent("System40.ini"))
+            if ain { try Data("game".utf8).write(to: root.appendingPathComponent("Game.ain")) }
+        }
+        let wrapped = try GameImportStore.importDirect(zipSource("archive-name"), into: games, extractZip: { _, payload in
+            let game = payload.appendingPathComponent("唯一包装目录")
+            try writeMarkers(game)
+            try fm.createDirectory(at: game.appendingPathComponent("Data"), withIntermediateDirectories: true)
+            try Data("nested".utf8).write(to: game.appendingPathComponent("Data/state.dat"))
+        })
+        check(wrapped.lastPathComponent == "唯一包装目录")
+        try check(Data(contentsOf: wrapped.appendingPathComponent("Data/state.dat")) == Data("nested".utf8))
+        do {
+            _ = try GameImportStore.importDirect(zipSource("missing-ain"), into: games, extractZip: { _, payload in
+                try writeMarkers(payload.appendingPathComponent("Broken"), ain: false)
+            })
+            preconditionFailure("ZIP without AIN was published")
+        } catch { check((error as NSError).domain == "AetherGameImport") }
+        let zipRoot = try GameImportStore.importDirect(zipSource("ZIP根"), into: games, extractZip: { _, payload in
+            try writeMarkers(payload)
+        })
+        check(zipRoot.lastPathComponent == "ZIP根")
+        let duplicateZip = try GameImportStore.importDirect(zipSource("ZIP根"), into: games, extractZip: { _, payload in
+            try writeMarkers(payload)
+        })
+        check(duplicateZip.lastPathComponent == "ZIP根 (2)")
+        let ipaSource = root.appendingPathComponent("IPA根.ipa")
+        try Data("fixture".utf8).write(to: ipaSource)
+        let ipaRoot = try GameImportStore.importDirect(ipaSource, into: games, extractZip: { _, payload in
+            try writeMarkers(payload)
+        })
+        check(ipaRoot.lastPathComponent == "IPA根")
+        check(!fm.contentsOfDirectory(atPath: games.path).contains { $0.hasPrefix(GameImportStore.workPrefix) })
         try check(GameImportStore.pending(in: incoming).isEmpty)
         let orphanID = UUID().uuidString
         let orphan = games.appendingPathComponent(".aether-import-" + orphanID)
@@ -70,6 +109,6 @@ import Foundation
             let size = try imported.resourceValues(forKeys: [.fileSizeKey]).fileSize
             check(size == 1_073_741_824)
         }
-        print("GAME_IMPORT_STORE_OK: direct copy, bookmark queue, savedata, collisions, cancellation, links, recovery, XP3")
+        print("GAME_IMPORT_STORE_OK: direct copy, bookmark queue, savedata, collisions, cancellation, links, recovery, XP3, ZIP")
     }
 }
