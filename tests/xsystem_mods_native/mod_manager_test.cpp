@@ -89,6 +89,16 @@ int main() {
         zip(temp / "bad.zip", "../escaped.ain", "unsafe");
         expect(!run(game, "install", (temp / "bad.zip").u8string())["ok"], "reject traversal");
         expect(!fs::exists(temp / "escaped.ain"), "traversal did not write outside game");
+        char zip_error[512] = {};
+        auto imported_zip = temp / "imported-zip";
+        expect(aether_game_zip_extract((temp / "wrapped.zip").u8string().c_str(),
+                                      imported_zip.u8string().c_str(), zip_error, sizeof(zip_error)) == 0,
+               zip_error);
+        expect(get(imported_zip / "Wrapper/Game.ain") == "zipped", "ZIP helper preserves wrapper");
+        expect(aether_game_zip_extract((temp / "bad.zip").u8string().c_str(),
+                                      imported_zip.u8string().c_str(), zip_error, sizeof(zip_error)) != 0,
+               "ZIP helper rejects traversal");
+        expect(!fs::exists(temp / "escaped.ain"), "ZIP helper did not write outside destination");
         auto conflict = temp / "conflict";
         put(conflict / "Game.ain", "bad"); put(conflict / "folder.afa", "bad");
         fs::create_directory(game / "folder.afa");
