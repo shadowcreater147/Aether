@@ -60,7 +60,7 @@ final class GameImportHost: NSObject, @unchecked Sendable {
         var previous = Int64(-1)
         NSLog("AETHER_IMPORT_ZIP waiting for source to stabilize: %@", source.lastPathComponent)
         for _ in 0..<120 {
-            let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize?.int64Value ?? -1
+            let size = Int64(try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? -1)
             if size > 0 && size == previous { return }
             previous = size
             Thread.sleep(forTimeInterval: 0.5)
