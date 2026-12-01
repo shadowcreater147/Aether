@@ -90,7 +90,7 @@ import Foundation
             try writeMarkers(payload)
         })
         check(ipaRoot.lastPathComponent == "IPA根")
-        check(!fm.contentsOfDirectory(atPath: games.path).contains { $0.hasPrefix(GameImportStore.workPrefix) })
+        try check(!fm.contentsOfDirectory(atPath: games.path).contains { $0.hasPrefix(GameImportStore.workPrefix) })
         try check(GameImportStore.pending(in: incoming).isEmpty)
         let orphanID = UUID().uuidString
         let orphan = games.appendingPathComponent(".aether-import-" + orphanID)
