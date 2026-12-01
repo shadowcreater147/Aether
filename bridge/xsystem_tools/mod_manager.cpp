@@ -275,6 +275,77 @@ void extract(const fs::path &source, const fs::path &destination) {
     }
     if (status != ARCHIVE_EOF) throw Failure("invalid_archive");
 }
+void extract_game_zip(const fs::path &source, const fs::path &destination) {
+    if (!source.is_absolute() || !destination.is_absolute() ||
+        !fs::is_regular_file(source) || fs::is_symlink(fs::symlink_status(source)))
+        throw Failure("invalid_archive", "The ZIP source and destination must be absolute, local paths.");
+    if (path_exists(destination) &&
+        (!fs::is_directory(destination) || fs::is_symlink(fs::symlink_status(destination))))
+        throw Failure("unsafe_path", destination.u8string());
+    fs::create_directories(destination);
+    struct Reader {
+        archive *value = archive_read_new();
+        ~Reader() { archive_read_free(value); }
+    } reader;
+    archive_read_support_filter_all(reader.value);
+    archive_read_support_format_zip(reader.value);
+#ifdef _WIN32
+    const int opened = archive_read_open_filename_w(reader.value, source.c_str(), 128 * 1024);
+#else
+    const int opened = archive_read_open_filename(reader.value, source.c_str(), 128 * 1024);
+#endif
+    if (opened != ARCHIVE_OK)
+        throw Failure("invalid_archive", archive_error_string(reader.value) ? archive_error_string(reader.value) : "Unable to open ZIP archive.");
+    archive_entry *entry;
+    uint64_t total = 0;
+    size_t count = 0;
+    int status;
+    std::vector<char> buffer(1024 * 1024);
+    std::set<std::string> entries;
+    std::map<std::string, std::string> components;
+    while ((status = archive_read_next_header(reader.value, &entry)) == ARCHIVE_OK) {
+        const char *name = archive_entry_pathname_utf8(entry);
+        if (!name) name = archive_entry_pathname(entry);
+        if (!name) throw Failure("unsafe_path", "ZIP entry has no path.");
+        if (archive_entry_symlink(entry) || archive_entry_hardlink(entry))
+            throw Failure("unsafe_path", name);
+        auto type = archive_entry_filetype(entry);
+        if (type != AE_IFDIR && type != AE_IFREG) throw Failure("unsafe_path", name);
+        std::string raw = name;
+        if (type == AE_IFDIR) {
+            while (!raw.empty() && (raw.back() == '/' || raw.back() == '\\')) raw.pop_back();
+        }
+        auto relative = relative_path(raw);
+        auto normalized = relative_name(relative);
+        if (!entries.insert(lower(normalized)).second) throw Failure("file_conflict", name);
+        fs::path prefix;
+        for (const auto &part : relative) {
+            prefix /= part;
+            auto original = relative_name(prefix);
+            auto folded = lower(original);
+            auto [existing, inserted] = components.emplace(folded, original);
+            if (!inserted && existing->second != original) throw Failure("file_conflict", name);
+        }
+        if (type == AE_IFDIR) continue;
+        if (++count > max_files || archive_entry_size(entry) < 0 ||
+            uint64_t(archive_entry_size(entry)) > max_bytes) throw Failure("too_large", name);
+        auto output = checked(destination, relative);
+        if (path_exists(output)) throw Failure("file_conflict", name);
+        fs::create_directories(output.parent_path());
+        std::ofstream stream(output, std::ios::binary);
+        la_ssize_t size;
+        while ((size = archive_read_data(reader.value, buffer.data(), buffer.size())) > 0) {
+            total += size;
+            if (total > max_bytes) throw Failure("too_large", name);
+            stream.write(buffer.data(), size);
+            if (!stream) throw Failure("write_failed", name);
+        }
+        if (size < 0) throw Failure("invalid_archive", name);
+        stream.close();
+        if (!stream) throw Failure("write_failed", name);
+    }
+    if (status != ARCHIVE_EOF) throw Failure("invalid_archive", "The ZIP archive is incomplete or corrupt.");
+}
 fs::path find_root(const fs::path &root, const fs::path &game) {
     auto files = collect(root);
     std::set<fs::path> parents;
@@ -481,4 +552,28 @@ std::string mod_operation(const std::string &root, const std::string &operation,
     catch (const Failure &error) { return Json({{"ok", false}, {"error", error.code}, {"detail", error.what()}}).dump(); }
     catch (const std::exception &error) { return Json({{"ok", false}, {"error", "io_failed"}, {"detail", error.what()}}).dump(); }
 }
+}
+
+extern "C" int aether_game_zip_extract(const char *source_utf8, const char *destination_utf8,
+                                       char *error_utf8, size_t error_size) {
+    if (error_utf8 && error_size) error_utf8[0] = '\0';
+    auto fail = [&](const std::string &message) {
+        if (error_utf8 && error_size) {
+            auto count = std::min(message.size(), error_size - 1);
+            std::copy_n(message.data(), count, error_utf8);
+            error_utf8[count] = '\0';
+        }
+        return 1;
+    };
+    try {
+        if (!source_utf8 || !destination_utf8 || !*source_utf8 || !*destination_utf8)
+            return fail("ZIP source and destination are required.");
+        aether::xsystem::extract_game_zip(std::filesystem::u8path(source_utf8),
+                                         std::filesystem::u8path(destination_utf8));
+        return 0;
+    } catch (const std::exception &error) {
+        return fail(*error.what() ? error.what() : "ZIP extraction failed.");
+    } catch (...) {
+        return fail("ZIP extraction failed.");
+    }
 }
