@@ -1,0 +1,20 @@
+diff --git a/libarchive/archive_string.c b/libarchive/archive_string.c
+--- a/libarchive/archive_string.c
++++ b/libarchive/archive_string.c
+@@ -4224,7 +4224,15 @@
+ 	r = archive_strncpy_l(&(aes->aes_mbs), mbs, len, sc);
+ 	if (r == 0)
+ 		aes->aes_set = AES_SET_MBS; /* Only MBS form is set now. */
+-	else
++	else if (sc != NULL && (sc->flag & SCONV_FROM_UTF8)) {
++		/* ZIP UTF-8 names must not depend on the process locale.
++		 * Preserve the raw UTF-8 form when the native MBS conversion fails. */
++		if (archive_string_append(&(aes->aes_utf8), mbs, len) != NULL) {
++			aes->aes_set = AES_SET_UTF8;
++			r = 0;
++		} else
++			aes->aes_set = 0;
++	} else
+ 		aes->aes_set = 0;
+ #endif
+ 	return (r);
