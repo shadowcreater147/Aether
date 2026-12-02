@@ -121,9 +121,9 @@ final class GameImportHost: NSObject, @unchecked Sendable {
             let destination = try GameImportStore.importDirect(url, into: games, extractZip: GameImportHost.extractZIP, cancelled: { background.isCancelled }, progress: { bytes in
                 self.emit("progress", name: url.lastPathComponent, bytes: bytes)
             })
-            let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
-            let fromInbox = GameImportStore.isInside(url, inbox) && url.standardizedFileURL != inbox.standardizedFileURL
-            if isZIP && fromInbox {
+            let gameImports = documents.appendingPathComponent("GameImports", isDirectory: true)
+            let fromGameImports = GameImportStore.isInside(url, gameImports) && url.standardizedFileURL != gameImports.standardizedFileURL
+            if isZIP && fromGameImports {
                 do { try moveToImported(url) }
                 catch {
                     NSLog("AETHER_IMPORT_ZIP archive move failed: %@", error.localizedDescription)
@@ -132,8 +132,8 @@ final class GameImportHost: NSObject, @unchecked Sendable {
             }
             emit("complete", name: destination.lastPathComponent, path: destination.path)
             if isZIP { NSLog("AETHER_IMPORT_ZIP complete: %@", destination.lastPathComponent) }
-            // Preserve the original Open In behavior for folders and XP3 files.
-            if !isZIP && fromInbox { try? FileManager.default.removeItem(at: url) }
+            // Only managed GameImports files are moved or removed; system Inbox stays read-only.
+            if !isZIP && fromGameImports { try? FileManager.default.removeItem(at: url) }
         } catch {
             if isZIP { NSLog("AETHER_IMPORT_ZIP error: %@", error.localizedDescription) }
             let message = isZIP ? "AETHER_IMPORT_ZIP: \(error.localizedDescription)" : error.localizedDescription
@@ -176,14 +176,19 @@ final class GameImportHost: NSObject, @unchecked Sendable {
         cleaned = true
     }
 
-    private func consumeInboxZIPs(background: GameImportBackgroundTask) {
-        let inbox = documents.appendingPathComponent("Inbox", isDirectory: true)
+    private func consumeGameImports(background: GameImportBackgroundTask) {
+        let gameImports = documents.appendingPathComponent("GameImports", isDirectory: true)
+        let systemInbox = documents.appendingPathComponent("Inbox", isDirectory: true)
         let fm = FileManager.default
         do {
-            try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
-            let entries = try fm.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil)
-                .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            for url in entries {
+            try fm.createDirectory(at: gameImports, withIntermediateDirectories: true)
+            var entries = try fm.contentsOfDirectory(at: gameImports, includingPropertiesForKeys: nil)
+            // The system owns Documents/Inbox. Never create, move or remove anything there.
+            // It may be absent or inaccessible; a read failure is intentionally silent.
+            if let inboxEntries = try? fm.contentsOfDirectory(at: systemInbox, includingPropertiesForKeys: nil) {
+                entries.append(contentsOf: inboxEntries)
+            }
+            for url in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 if background.isCancelled { break }
                 do {
                     let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isHiddenKey])
@@ -197,7 +202,7 @@ final class GameImportHost: NSObject, @unchecked Sendable {
                 }
             }
         } catch {
-            emit("error", error: "AETHER_IMPORT_ZIP inbox: \(error.localizedDescription)")
+            emit("error", error: "AETHER_IMPORT_ZIP GameImports: \(error.localizedDescription)")
         }
     }
 
@@ -234,7 +239,7 @@ final class GameImportHost: NSObject, @unchecked Sendable {
                     self.emit("error", error: error.localizedDescription)
                 }
             }
-            self.consumeInboxZIPs(background: background)
+            self.consumeGameImports(background: background)
             do { try GameImportStore.revealLegacyWork(in: self.games) }
             catch { self.emit("error", error: error.localizedDescription) }
         }
