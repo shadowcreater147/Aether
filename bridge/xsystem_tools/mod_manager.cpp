@@ -327,10 +327,15 @@ void extract_game_zip(const fs::path &source, const fs::path &destination) {
         if (status != ARCHIVE_OK) break;
         header_retries = 0;
         auto type = archive_entry_filetype(entry);
+        if (type == AE_IFDIR) {
+            ZIP_TRACE("ZIP skip directory entry type=%d\n", (int)type);
+            archive_read_data_skip(reader.value);
+            continue;
+        }
         const char *name = archive_entry_pathname_utf8(entry);
-        if (!name) name = archive_entry_pathname(entry);
-        if (type == AE_IFDIR || !name || !*name) {
-            ZIP_TRACE("ZIP skip empty/directory entry type=%d\n", (int)type);
+        if (!name) throw Failure("invalid_archive", status_text("pathname_utf8", ARCHIVE_FAILED));
+        if (!*name) {
+            ZIP_TRACE("ZIP skip empty entry type=%d\n", (int)type);
             archive_read_data_skip(reader.value);
             continue;
         }
